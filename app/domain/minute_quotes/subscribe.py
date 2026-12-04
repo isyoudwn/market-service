@@ -6,6 +6,50 @@ from app.domain.minute_quotes.tick_to_candle import on_tick
 
 WS_URL = "ws://ops.koreainvestment.com:21000"
 
+IDX_SYMBOL = 0
+IDX_TIME = 1
+IDX_PRICE = 2
+IDX_CHANGE_RATE = 5
+IDX_CNTG_VOL = 12
+IDX_ACML_VOL = 13
+IDX_ACML_TR_PBMN = 14
+IDX_CTTR = 18
+
+
+def _to_int(v):
+    return int(v) if v else 0
+
+
+def _to_float(v):
+    return float(v) if v else None
+
+
+def parse_ccnl_message(raw: str) -> list[dict]:
+    _, tr_id, count, payload = raw.split("|", 3)
+    if tr_id != "H0STCNT0":
+        return []
+
+    fields = payload.split("^")
+    n = int(count) if count.isdigit() and int(count) > 0 else 1
+    per_record = len(fields) // n
+
+    ticks = []
+    for i in range(n):
+        f = fields[i * per_record : (i + 1) * per_record]
+        ticks.append(
+            {
+                "symbol": f[IDX_SYMBOL],
+                "tick_time": f[IDX_TIME],
+                "price": float(f[IDX_PRICE]),
+                "volume": _to_int(f[IDX_CNTG_VOL]),
+                "cumulative_volume": _to_int(f[IDX_ACML_VOL]),
+                "cumulative_value": _to_int(f[IDX_ACML_TR_PBMN]),
+                "tick_strength": _to_float(f[IDX_CTTR]),
+                "change_rate": _to_float(f[IDX_CHANGE_RATE]),
+            }
+        )
+    return ticks
+
 
 async def start_multi_subscribe(symbols):
     approval_key = redis_client.get("kis:admin:approval-key")
@@ -47,38 +91,20 @@ async def start_multi_subscribe(symbols):
                         continue
 
                     try:
-                        _, tr_id, tr_key, payload = raw.split("|", 3)
-                        if tr_id != "H0STCNT0":
-                            continue
-
-                        fields = payload.split("^")
-                        symbol = fields[0]
-                        tick_time = fields[1]
-                        price = float(fields[2])
-                        cumulative_volume = int(fields[8]) if fields[8] else 0
-                        cumulative_value = int(fields[9]) if fields[9] else 0
-                        tick_strength = float(fields[13]) if fields[13] else None
-                        change_rate = float(fields[5]) if fields[5] else None
-                        volume = int(fields[8]) if fields[8] else 0
-
-                        print(
-                            f"[{symbol}] {tick_time} | 가격={price:,.0f} | 체결강도={tick_strength} | 등락률={change_rate}",
-                            flush=True,
-                        )
-
-                        on_tick(
-                            symbol=symbol,
-                            price=price,
-                            volume=volume,
-                            tick_time=tick_time,
-                            cumulative_volume=cumulative_volume,
-                            cumulative_value=cumulative_value,
-                            tick_strength=tick_strength,
-                            change_rate=change_rate,
-                        )
-
+                        ticks = parse_ccnl_message(raw)
                     except Exception as e:
                         print(f"[PARSE ERROR] {e} / raw={raw[:120]!r}", flush=True)
+                        continue
+
+                    for tick in ticks:
+                        print(
+                            f"[{tick['symbol']}] {tick['tick_time']} | 가격={tick['price']:,.0f} | 체결강도={tick['tick_strength']} | 등락률={tick['change_rate']}",
+                            flush=True,
+                        )
+                        try:
+                            on_tick(**tick)
+                        except Exception as e:
+                            print(f"[TICK ERROR] {tick['symbol']}: {e}", flush=True)
 
         except Exception as e:
             print(f"WebSocket 연결 끊김 ({e}) → 5초 후 재시도", flush=True)
