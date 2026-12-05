@@ -109,7 +109,6 @@ def flush_redis_to_db():
         for symbol in SYMBOLS:
             for tf in TIMEFRAMES:
                 key = f"C:{symbol}:{tf}"
-                offset_key = f"{key}:last_flushed"
 
                 try:
                     candles_raw = redis_client.lrange(key, 0, -1)
@@ -125,33 +124,18 @@ def flush_redis_to_db():
                             continue
                         candles.append((c_time, c))
 
-                    offset_str = redis_client.get(offset_key)
-
-                    if isinstance(offset_str, bytes):
-                        offset_str = offset_str.decode()
-                    offset_time = (
-                        datetime.fromisoformat(offset_str) if offset_str else None
-                    )
-
-                    if offset_time:
-                        new_candles = [
-                            (t, c) for t, c in candles if t > offset_time
-                        ]
-                    else:
-                        with conn.cursor() as cursor:
-                            db_last = get_last_db_time(cursor, symbol, tf)
-                        new_candles = [
-                            (t, c) for t, c in candles if not db_last or t > db_last
-                        ]
+                    # 저장 위치는 DB에 실제로 들어간 마지막 봉으로만 판단한다.
+                    # 따로 기록해 두면 DB와 어긋날 수 있어서다.
+                    with conn.cursor() as cursor:
+                        db_last = get_last_db_time(cursor, symbol, tf)
+                    new_candles = [
+                        (t, c) for t, c in candles if not db_last or t > db_last
+                    ]
 
                     if not new_candles:
                         continue
 
                     insert_candles(conn, symbol, tf, [c for _, c in new_candles])
-
-                    latest_time = max(t for t, _ in new_candles)
-                    redis_client.set(offset_key, latest_time.isoformat())
-                    print(f"[Offset 갱신] {offset_key} → {latest_time}")
 
                 except Exception as e:
                     print(f"[ERROR] {symbol}-{tf} flush 실패: {e}")
